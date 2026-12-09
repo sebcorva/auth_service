@@ -1,5 +1,7 @@
 package com.duoc.auth_users;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -7,6 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -25,9 +33,16 @@ import java.util.zip.ZipOutputStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
 class OracleWalletBootstrapTest {
@@ -115,6 +130,14 @@ class OracleWalletBootstrapTest {
 		OracleWalletBootstrap.loadFromEnvironment(entorno(Map.of()), NO_DEBE_DESCARGAR);
 		OracleWalletBootstrap.loadFromEnvironment(
 				entorno(Map.of("ORACLE_WALLET_S3_BUCKET", " ", "ORACLE_WALLET_S3_KEY", "")), NO_DEBE_DESCARGAR);
+	}
+
+	@Test
+	void theDefaultEntryPointDoesNothingWithoutWalletVariables() {
+		// Usa el entorno real del proceso: solo tiene sentido si no hay un wallet configurado
+		assumeTrue(System.getenv("ORACLE_WALLET_S3_BUCKET") == null
+				&& System.getenv("ORACLE_WALLET_S3_KEY") == null);
+		assertDoesNotThrow(() -> OracleWalletBootstrap.loadFromEnvironment());
 	}
 
 	@Test
@@ -229,6 +252,31 @@ class OracleWalletBootstrapTest {
 		try (S3Client ignored = S3Client.builder().region(Region.US_EAST_1).build()) {
 			assertNotNull(ignored);
 		}
+	}
+
+	@Test
+	void downloadFromS3ReadsTheObjectAndClosesTheClient() throws IOException {
+		byte[] contenido = walletBytes(Map.of("tnsnames.ora", "db_high = (...)"));
+		S3Client s3 = mock(S3Client.class);
+		S3ClientBuilder builder = mock(S3ClientBuilder.class);
+		when(builder.region(Region.SA_EAST_1)).thenReturn(builder);
+		when(builder.build()).thenReturn(s3);
+		when(s3.getObject(any(GetObjectRequest.class))).thenReturn(new ResponseInputStream<>(
+				GetObjectResponse.builder().build(), AbortableInputStream.create(new ByteArrayInputStream(contenido))));
+
+		// Reemplaza S3Client.builder() solo dentro de este bloque: no hay red ni credenciales
+		try (MockedStatic<S3Client> s3Estatico = mockStatic(S3Client.class)) {
+			s3Estatico.when(S3Client::builder).thenReturn(builder);
+			try (InputStream descargado = OracleWalletBootstrap.downloadFromS3("mi-bucket", "wallet/Wallet.zip", Region.SA_EAST_1)) {
+				assertArrayEquals(contenido, descargado.readAllBytes());
+			}
+		}
+
+		ArgumentCaptor<GetObjectRequest> pedido = ArgumentCaptor.forClass(GetObjectRequest.class);
+		verify(s3).getObject(pedido.capture());
+		assertEquals("mi-bucket", pedido.getValue().bucket());
+		assertEquals("wallet/Wallet.zip", pedido.getValue().key());
+		verify(s3).close();
 	}
 
 	// ---------- utilidades ----------
