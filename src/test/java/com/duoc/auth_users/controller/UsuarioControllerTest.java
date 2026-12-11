@@ -1,5 +1,6 @@
 package com.duoc.auth_users.controller;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -90,5 +91,90 @@ class UsuarioControllerTest {
         mockMvc.perform(get("/usuarios").header("Authorization", usuario)).andExpect(status().isForbidden());
         mockMvc.perform(get("/usuarios")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/usuarios").header("Authorization", admin)).andExpect(status().isOk());
+    }
+
+    @Test
+    void meDevuelveElUsuarioDelToken() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+        crearUsuario(admin, "yo@test.cl");
+        String usuario = login("yo@test.cl", "Clave2026!");
+
+        mockMvc.perform(get("/usuarios/me").header("Authorization", usuario))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("yo@test.cl"))
+                .andExpect(jsonPath("$.rol").value("USUARIO"))
+                .andExpect(jsonPath("$.premium").value(false));
+    }
+
+    @Test
+    void usuarioVeSuPropioIdPeroNoElDeOtro() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+        int propio = crearUsuario(admin, "propio@test.cl");
+        int ajeno = crearUsuario(admin, "ajeno@test.cl");
+        String usuario = login("propio@test.cl", "Clave2026!");
+
+        mockMvc.perform(get("/usuarios/" + propio).header("Authorization", usuario))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("propio@test.cl"));
+        mockMvc.perform(get("/usuarios/" + ajeno).header("Authorization", usuario))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void usuarioNoPuedeCambiarseElRolPeroElAdminSi() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+        int id = crearUsuario(admin, "rol@test.cl");
+        String usuario = login("rol@test.cl", "Clave2026!");
+        String cambioARol = "{\"nombre\":\"Ana\",\"apellido\":\"Perez\",\"email\":\"rol@test.cl\",\"rol\":\"ADMIN\"}";
+
+        mockMvc.perform(put("/usuarios/" + id).header("Authorization", usuario)
+                .contentType(MediaType.APPLICATION_JSON).content(cambioARol))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.mensaje").value("No tienes permisos para realizar esta accion"));
+
+        mockMvc.perform(put("/usuarios/" + id).header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON).content(cambioARol))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rol").value("ADMIN"));
+    }
+
+    @Test
+    void adminEliminaUnUsuarioYLuegoNoExiste() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+        int id = crearUsuario(admin, "borrar@test.cl");
+
+        mockMvc.perform(delete("/usuarios/" + id).header("Authorization", admin))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/usuarios/" + id).header("Authorization", admin))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.mensaje").isString());
+    }
+
+    @Test
+    void usuarioComunNoPuedeEliminar() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+        int id = crearUsuario(admin, "noborra@test.cl");
+        String usuario = login("noborra@test.cl", "Clave2026!");
+
+        mockMvc.perform(delete("/usuarios/" + id).header("Authorization", usuario))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void idConFormatoInvalidoDevuelve400() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+
+        mockMvc.perform(get("/usuarios/abc").header("Authorization", admin))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje").value("El parametro 'id' tiene un formato invalido"));
+    }
+
+    @Test
+    void jsonMalFormadoDevuelve400() throws Exception {
+        String admin = login("admin@test.cl", "Admin2026!");
+
+        mockMvc.perform(post("/usuarios").header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"nombre\":"))
+                .andExpect(status().isBadRequest());
     }
 }
